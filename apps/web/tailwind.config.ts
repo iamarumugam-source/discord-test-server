@@ -5,6 +5,7 @@ export default {
   theme: {
     extend: {
       colors: {
+        card: "hsl(var(--card))",
         background: "hsl(var(--background))",
         foreground: "hsl(var(--foreground))",
         muted: "hsl(var(--muted))",

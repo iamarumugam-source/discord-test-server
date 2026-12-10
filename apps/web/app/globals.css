@@ -3,6 +3,7 @@
 @tailwind utilities;
 
 :root {
+  --card: 240 15% 11%;
   --background: 249 20% 9%;
   --foreground: 250 25% 94%;
   --muted: 247 18% 16%;
