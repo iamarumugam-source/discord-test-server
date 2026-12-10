@@ -82,49 +82,29 @@ test('subscriptions replay from the snapshot cursor and reset a cursor ahead of 
   assert.deepEqual(frames, [{ type: 'reset' }]);
 });
 
-test('the upgrade handler accepts the web origin and rejects other browser origins', async t => {
+test('the WebSocket route checks the origin and cursor before the handshake', { timeout: 2000 }, async t => {
   const app = createApp({
     history: { currentCursor: async () => '1' },
     notifications: {},
     origins: new Set(['http://localhost:3000']),
   });
   t.after(() => app.close());
+  await app.ready();
 
-  async function handshake(origin, expected) {
-    const { Duplex } = await import('node:stream');
-    let received = '';
-    const output = Promise.withResolvers();
-    const socket = new Duplex({
-      read() {},
-      write(chunk, _encoding, done) {
-        received += chunk.toString();
-        if (received.includes(expected)) output.resolve(received);
-        done();
-      },
-    });
-    socket.on('error', output.reject);
-    t.after(() => socket.destroy());
-    app.server.emit('upgrade', {
-      method: 'GET',
-      url: '/v1/events?after=2',
-      headers: {
-        origin,
-        upgrade: 'websocket',
-        'sec-websocket-version': '13',
-        'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
-      },
-    }, socket, Buffer.alloc(0));
-    const timer = setTimeout(() => output.reject(new Error('Upgrade response timed out')), 1000);
-    try {
-      return await output.promise;
-    } finally {
-      clearTimeout(timer);
-      socket.destroy();
-    }
-  }
+  const reset = Promise.withResolvers();
+  const socket = await app.injectWS('/v1/events?after=2', {
+    headers: { origin: 'http://localhost:3000' },
+  }, {
+    onInit: client => client.once('message', data => reset.resolve(JSON.parse(data.toString()))),
+  });
+  t.after(() => socket.terminate());
+  assert.deepEqual(await reset.promise, { type: 'reset' });
 
-  assert.match(await handshake('http://localhost:3000', '{"type":"reset"}'), /^HTTP\/1\.1 101/);
-  assert.match(await handshake('https://invalid.example', '403 Forbidden'), /^HTTP\/1\.1 403/);
+  await assert.rejects(app.injectWS('/v1/events', {
+    headers: { origin: 'https://invalid.example' },
+  }), /403/);
+  await assert.rejects(app.injectWS('/v1/events?after=9223372036854775808'), /403/);
+  await assert.rejects(app.injectWS('/unknown'), /404/);
 });
 
 test('Redis supplies a contiguous live event without a PostgreSQL event read', async t => {

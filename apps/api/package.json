@@ -15,11 +15,12 @@
     "test": "npm run build && node --test test/*.test.js"
   },
   "dependencies": {
+    "@fastify/websocket": "11.3.0",
     "discord.js": "14.25.1",
+    "drizzle-orm": "0.45.2",
     "fastify": "5.10.0",
     "ioredis": "5.3.2",
-    "pg": "8.21.0",
-    "ws": "8.23.1"
+    "pg": "8.21.0"
   },
   "devDependencies": {
     "@types/node": "22.20.7",

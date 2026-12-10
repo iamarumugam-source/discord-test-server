@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import pg from 'pg';
+
+import { createDatabase } from '../dist/postgres/database.js';
 
 import { postgresEvents } from '../dist/postgres/events.js';
 import { publishEvents } from '../dist/redis/event-stream.js';
@@ -14,35 +17,34 @@ const event = {
 
 function database({ duplicate = false, failMessage = false } = {}) {
   const statements = [];
-  return {
-    statements,
-    async connect() {
-      return {
-        release: () => statements.push('release'),
-        async query(sql) {
-          const action = sql.startsWith('INSERT') ? sql.split(' ')[2] : sql.split(' ')[0];
-          statements.push(action);
-          if (failMessage && action === 'messages') throw new Error('storage unavailable');
-          return { rowCount: Number(!duplicate) };
-        },
-      };
+  const pool = new pg.Pool();
+  pool.connect = async () => ({
+    release: () => statements.push('release'),
+    async query(query) {
+      const sql = typeof query === 'string' ? query : query.text;
+      const table = /^insert into "([^"]+)"/i.exec(sql)?.[1];
+      const action = table ?? sql.split(' ')[0].toUpperCase();
+      statements.push(action);
+      if (failMessage && action === 'messages') throw new Error('storage unavailable');
+      return { rows: table === 'discord_events' && !duplicate ? [['1']] : [] };
     },
-  };
+  });
+  return { statements, database: createDatabase(pool) };
 }
 
 test('a reply can create the thread and duplicate events skip projections', async () => {
   const first = database();
-  assert.equal(await postgresEvents(first).save(event), true);
+  assert.equal(await postgresEvents(first.database).save(event), true);
   assert.deepEqual(first.statements, ['BEGIN', 'SELECT', 'discord_events', 'threads', 'messages', 'COMMIT', 'release']);
 
   const duplicate = database({ duplicate: true });
-  assert.equal(await postgresEvents(duplicate).save(event), false);
+  assert.equal(await postgresEvents(duplicate.database).save(event), false);
   assert.deepEqual(duplicate.statements, ['BEGIN', 'SELECT', 'discord_events', 'COMMIT', 'release']);
 });
 
 test('a projection failure rolls back the event before releasing the connection', async () => {
   const pool = database({ failMessage: true });
-  await assert.rejects(postgresEvents(pool).save(event), /storage unavailable/);
+  await assert.rejects(postgresEvents(pool.database).save(event), error => error.cause?.message === 'storage unavailable');
   assert.deepEqual(pool.statements.slice(-2), ['ROLLBACK', 'release']);
 });
 
@@ -84,7 +86,7 @@ test('outbox does not mark a cursor published until Redis accepts it', async () 
 
 test('stores a direct channel message without creating a thread', async () => {
   const pool = database();
-  await postgresEvents(pool).save({
+  await postgresEvents(pool.database).save({
     type: 'channel.message.created',
     observedAt: event.observedAt,
     channel: { id: event.thread.parentChannelId, guildId: event.thread.guildId, name: 'general', type: 0 },

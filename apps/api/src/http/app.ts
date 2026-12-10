@@ -1,7 +1,8 @@
+import websocket from '@fastify/websocket';
 import Fastify, { LogController } from 'fastify';
 import type { HistoryStore } from '../postgres/history.js';
 import { registerHistoryRoutes } from './history-routes.js';
-import { attachWebSockets, type Subscriptions } from './subscription.js';
+import { registerSubscription, type Subscriptions } from './subscription.js';
 
 interface AppOptions {
   history: HistoryStore;
@@ -27,7 +28,10 @@ export function createApp({ history, notifications, origins, logger = false }: A
     return reply.send(error);
   });
 
-  registerHistoryRoutes(app, history);
-  attachWebSockets(app, { history, notifications, origins });
+  app.register(websocket, { options: { maxPayload: 4096 } });
+  app.register(async instance => {
+    registerHistoryRoutes(instance, history);
+    registerSubscription(instance, { history, notifications, origins });
+  });
   return app;
 }

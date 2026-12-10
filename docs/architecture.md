@@ -20,8 +20,8 @@ The API lives in `apps/api/` and the dashboard in `apps/web/`. The same PostgreS
 | `src/index.ts` | Configure connections, start Fastify and the Discord client, and coordinate shutdown. |
 | `src/dto/feed.ts` | Define channel, thread, message, event, pagination, and WebSocket DTOs. |
 | `src/discord/` | Handle Discord gateway events and manage bot lifecycle and channel metadata. |
-| `src/http/` | Set up Fastify, history routes, and WebSocket upgrades and delivery. |
-| `src/postgres/` | Store events and projections, query history, and apply SQL migrations. |
+| `src/http/` | Set up Fastify, history routes, and live delivery through the `@fastify/websocket` route. |
+| `src/postgres/` | Define Drizzle table mappings, store events and projections, query history, and apply the existing SQL migrations. |
 | `src/outbox/` and `src/redis/` | Queue ingestion, wake the outbox relay, and publish and read live payloads. |
 
 ## Persistence and delivery

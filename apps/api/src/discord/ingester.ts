@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ChannelType, Client, Events, GatewayIntentBits, type Channel } from 'discord.js';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Redis } from 'ioredis';
-import type { Pool } from 'pg';
+import type { Database } from '../postgres/database.js';
 
 import type { DiscordConfig } from '../config.js';
 import type { DiscordEventDto } from '../dto/feed.js';
@@ -14,19 +14,19 @@ import { channelRecord, registerDiscordHandlers, supportsDirectMessages } from '
 
 interface IngesterOptions {
   config: DiscordConfig;
-  pool: Pool;
+  database: Database;
   publisher: Redis;
   logger: FastifyBaseLogger;
   onFatal: () => void;
 }
 
-export function createIngester({ config, pool, publisher, logger, onFatal }: IngesterOptions) {
+export function createIngester({ config, database, publisher, logger, onFatal }: IngesterOptions) {
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
   });
   const stopRelay = new AbortController();
   const wakeup = createRelayWakeup();
-  const store = postgresEvents(pool);
+  const store = postgresEvents(database);
   const reportedChannels = new Set<string>();
   let relay: Promise<void> | undefined;
 
@@ -46,7 +46,7 @@ export function createIngester({ config, pool, publisher, logger, onFatal }: Ing
   function recordParent(channel: Channel) {
     if (!config.parentIds.has(channel.id) || !('viewable' in channel) || !channel.viewable) return;
     const record = channelRecord(channel);
-    if (record) void saveChannel(pool, record).catch(error => {
+    if (record) void saveChannel(database, record).catch(error => {
       logger.warn({ code: errorCode(error) }, 'Channel metadata write failed');
     });
   }

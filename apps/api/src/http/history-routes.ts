@@ -1,4 +1,3 @@
-import type { Server } from 'node:http';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { PageQueryDto } from '../dto/feed.js';
 import { errorCode } from '../errors.js';
@@ -17,7 +16,7 @@ function pageQuery(defaultLimit: number, extraProperties: Record<string, typeof 
   };
 }
 
-export function registerHistoryRoutes(app: FastifyInstance<Server>, history: HistoryStore) {
+export function registerHistoryRoutes(app: FastifyInstance, history: HistoryStore) {
   async function read<T>(reply: FastifyReply, operation: () => Promise<T>) {
     try {
       return await operation();

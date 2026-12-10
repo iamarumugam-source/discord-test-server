@@ -1,7 +1,5 @@
-import type { IncomingMessage, Server } from 'node:http';
-import type { Socket } from 'node:net';
 import type { FastifyInstance } from 'fastify';
-import WebSocket, { WebSocketServer } from 'ws';
+import type { WebSocket } from '@fastify/websocket';
 import type { EventCursor, FeedFrameDto } from '../dto/feed.js';
 import { errorCode } from '../errors.js';
 import type { HistoryStore } from '../postgres/history.js';
@@ -55,66 +53,54 @@ export async function streamEvents({ history, notifications, sendFrame, signal }
   }
 }
 
-export function attachWebSockets(app: FastifyInstance<Server>, { history, notifications, origins }: Subscriptions & { origins: ReadonlySet<string> }) {
-  const server = new WebSocketServer({ noServer: true, maxPayload: 4096 });
-  const alive = new WeakSet<WebSocket>();
+interface SubscriptionQuery {
+  after?: string | string[];
+}
 
+export function registerSubscription(
+  app: FastifyInstance,
+  { history, notifications, origins }: Subscriptions & { origins: ReadonlySet<string> },
+) {
+  const alive = new WeakSet<WebSocket>();
   const heartbeat = setInterval(() => {
-    for (const socket of server.clients) {
-      if (socket.readyState !== WebSocket.OPEN) continue;
+    for (const socket of app.websocketServer.clients) {
+      if (socket.readyState !== socket.OPEN) continue;
       if (!alive.delete(socket)) socket.terminate();
       else socket.ping();
     }
   }, 30000);
   heartbeat.unref();
 
-  function upgrade(request: IncomingMessage, socket: Socket, head: Buffer) {
-    let url;
-    try {
-      url = new URL(request.url ?? '/', 'http://localhost');
-    } catch {
-      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
-      return;
-    }
-    const after = url.searchParams.get('after') ?? '0';
-    const origin = request.headers.origin;
+  app.addHook('onClose', async () => clearInterval(heartbeat));
+  app.get<{ Querystring: SubscriptionQuery }>('/v1/events', {
+    websocket: true,
+    preValidation: async (request, reply) => {
+      const { origin } = request.headers;
+      const after = request.query.after ?? '0';
+      if ((origin !== undefined && !origins.has(origin)) || typeof after !== 'string'
+          || !/^[0-9]{1,19}$/.test(after) || BigInt(after) > maxCursor) {
+        return reply.code(403).send({ detail: 'Invalid WebSocket origin or cursor.' });
+      }
+    },
+  }, (socket, request) => {
+    const after = request.query.after;
+    const stop = new AbortController();
+    alive.add(socket);
+    socket.on('pong', () => alive.add(socket));
+    socket.once('close', () => stop.abort());
+    socket.on('error', () => socket.terminate());
 
-    if (url.pathname !== '/v1/events') {
-      socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
-      return;
-    }
-    if ((origin !== undefined && !origins.has(origin))
-        || !/^[0-9]{1,19}$/.test(after) || BigInt(after) > maxCursor) {
-      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-      return;
-    }
-
-    server.handleUpgrade(request, socket, head, connection => {
-      const stop = new AbortController();
-      alive.add(connection);
-      connection.on('pong', () => alive.add(connection));
-      connection.once('close', () => stop.abort());
-      connection.on('error', () => connection.terminate());
-      void streamEvents({
-        history,
-        notifications,
-        sendFrame: frame => send(connection, frame),
-        signal: stop.signal,
-      }, after).then(() => {
-        if (connection.readyState === WebSocket.OPEN) connection.close();
-      }).catch(error => {
-        if (stop.signal.aborted || connection.readyState !== WebSocket.OPEN) return;
-        app.log.warn({ code: errorCode(error) }, 'WebSocket feed interrupted');
-        connection.close(1013);
-      });
+    void streamEvents({
+      history,
+      notifications,
+      sendFrame: frame => send(socket, frame),
+      signal: stop.signal,
+    }, typeof after === 'string' ? after : '0').then(() => {
+      if (socket.readyState === socket.OPEN) socket.close();
+    }).catch(error => {
+      if (stop.signal.aborted || socket.readyState !== socket.OPEN) return;
+      request.log.warn({ code: errorCode(error) }, 'WebSocket feed interrupted');
+      socket.close(1013);
     });
-  }
-
-  app.server.on('upgrade', upgrade);
-  app.addHook('preClose', async () => {
-    clearInterval(heartbeat);
-    app.server.off('upgrade', upgrade);
-    for (const socket of server.clients) socket.terminate();
-    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   });
 }

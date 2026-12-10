@@ -5,6 +5,7 @@ import { readConfig } from './config.js';
 import { createIngester } from './discord/ingester.js';
 import { errorCode } from './errors.js';
 import { createApp } from './http/app.js';
+import { createDatabase } from './postgres/database.js';
 import { postgresHistory } from './postgres/history.js';
 import { redisNotifications } from './redis/notifications.js';
 
@@ -15,7 +16,8 @@ const pool = new pg.Pool({
   statement_timeout: 5000,
   max: 8,
 });
-const history = postgresHistory(pool);
+const database = createDatabase(pool);
+const history = postgresHistory(database);
 const redis = new Redis(config.redisUrl, {
   lazyConnect: true,
   commandTimeout: 8000,
@@ -34,7 +36,7 @@ const publisher = config.discord ? new Redis(config.redisUrl, {
 }) : null;
 const ingester = config.discord && publisher ? createIngester({
   config: config.discord,
-  pool,
+  database,
   publisher,
   logger: app.log,
   onFatal: () => void shutdown(1),
