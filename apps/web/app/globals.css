@@ -1,0 +1,18 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --background: 249 20% 9%;
+  --foreground: 250 25% 94%;
+  --muted: 247 18% 16%;
+  --muted-foreground: 248 13% 67%;
+  --border: 248 15% 24%;
+  --accent: 257 94% 77%;
+  color-scheme: dark;
+}
+
+body {
+  @apply bg-background text-foreground antialiased;
+  font-family: system-ui, sans-serif;
+}
