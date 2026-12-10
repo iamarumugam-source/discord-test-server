@@ -10,7 +10,7 @@ The application extends the existing Node.js and discord.js observer into an ing
 | Fastify | Serve keyset-paginated history over REST and live events over WebSocket. Manage the database pool and Redis listener through the app lifespan. |
 | Next.js | Display a thread list and messages with loading, empty, and reconnect states. Use REST for snapshots and a WebSocket for updates. |
 | Railway PostgreSQL | Store thread and message projections, the durable event log, and publication status. |
-| Railway Redis | Carry live event notifications using a bounded Redis Stream. |
+| Railway Redis | Carry live event payloads using a bounded Redis Stream. |
 
 Keep the Node worker at the repository root initially. The Node.js API and versioned SQL migrations live in `apps/api/`. The Next.js app lives in `apps/web/`.
 
@@ -30,14 +30,16 @@ The Discord Gateway handler passes normalized events to an ingestion handler. A 
 
 Use `thread.created` for a new thread, `message.created` for a thread reply or forum starter, and `channel.message.created` for a message in the parent text or announcement channel. Store direct messages in `channel_messages` with a foreign key to `discord_channels`. Deduplicate by event type and entity ID. Upsert thread and message projections and append the event in one transaction. A message carries its thread snapshot, so it can arrive first. Keep thread and message keys independent because a forum starter may share the thread ID. Serialize each worker’s writes and take a PostgreSQL advisory transaction lock before assigning a cursor so cursor order matches commit order during overlapping deployments.
 
-The relay publishes the committed event cursor to Redis with `XADD`, then marks the row published. A crash between these steps can publish a cursor twice. Keep reads idempotent and retry unpublished rows with backoff. Fastify uses one `XREAD` loop per instance as a wake-up signal, plus a periodic PostgreSQL catch-up to cover Redis outages or trimmed notifications. PostgreSQL supplies replay in cursor order. [Redis Streams](https://redis.io/docs/latest/develop/data-types/streams/)
+A committed insert wakes the worker’s outbox relay immediately. The relay also checks for unpublished events on startup and periodically. It publishes the cursor, preceding committed cursor, and full event to Redis with `XADD`, then marks the row published. Retries can publish the same cursor more than once.
+
+Fastify uses one `XREAD` loop per instance and keeps recent stream entries in memory. It forwards a payload directly when the entry’s predecessor matches the client cursor. PostgreSQL supplies missing events during reconnects, gaps, and Redis outages. Older cursor-only Redis entries still wake the API and use PostgreSQL for their payloads. [Redis Streams](https://redis.io/docs/latest/develop/data-types/streams/)
 
 ## Client contract and access
 
 - `GET /v1/channels` lists captured parent channels and channels registered by the bot at startup. `GET /v1/threads?channelId=…` pages conversations for a single channel.
 
 - `GET /v1/threads`, `GET /v1/threads/{thread_id}/messages`, `GET /v1/channels/{channel_id}/messages`, and `GET /v1/channels/messages` return keyset pages. The initial snapshot returns a stream cursor taken in the same database snapshot. Page cursors and stream cursors have separate purposes.
-- `WS /v1/events` resumes after the last applied stream cursor. Serialize cursors as strings on the wire. Read PostgreSQL events after that cursor on connect and during live delivery. Read events in batches and time out slow sends. If a browser cursor is ahead of the database, ask the client to reload its snapshot.
+- `WS /v1/events` resumes after the last applied stream cursor. Serialize cursors as strings on the wire. Read contiguous Redis events when available and use PostgreSQL for catch-up. Read events in batches and time out slow sends. If a browser cursor is ahead of the database, ask the client to reload its snapshot.
 - The dashboard, REST history, and WebSocket are public in this release. The browser origin allowlist controls cross-origin browser requests. The bot's parent-channel allowlist determines which Discord data is collected. The worker uses the Discord bot token to connect to the Gateway.
 
 ## Verification

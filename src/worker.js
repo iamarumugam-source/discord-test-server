@@ -36,18 +36,34 @@ export function createIngestionHandler(store, onOverflow) {
   };
 }
 
-export async function relayEvents(store, publish, signal) {
+export function createRelayWakeup() {
+  let wakeup = new AbortController();
+  return {
+    get signal() { return wakeup.signal; },
+    wake() {
+      wakeup.abort();
+      wakeup = new AbortController();
+    },
+  };
+}
+
+export async function relayEvents(store, publish, signal, wakeup = createRelayWakeup()) {
   let backoff = 250;
   while (!signal.aborted) {
     try {
+      const wakeSignal = wakeup.signal;
       const rows = await store.pending();
-      for (const { cursor } of rows) {
+      for (const row of rows) {
         if (signal.aborted) return;
-        await publish(cursor);
-        await store.markPublished(cursor);
+        await publish(row);
+        await store.markPublished(row.cursor);
       }
       backoff = 250;
-      if (!rows.length) await delay(backoff, null, { signal });
+      if (!rows.length) {
+        await delay(3000, null, { signal: AbortSignal.any([signal, wakeSignal]) }).catch(error => {
+          if (error.name !== 'AbortError') throw error;
+        });
+      }
     } catch (error) {
       if (signal.aborted) return;
       console.error('Redis outbox delivery failed; retrying.', error.code ?? error.name);

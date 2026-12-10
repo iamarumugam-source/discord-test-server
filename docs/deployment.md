@@ -43,7 +43,7 @@ On the API set `WEB_ORIGINS` to the dashboard origin, such as `https://web.examp
 
 ## Delivery and retention
 
-PostgreSQL retains captured rows and replay events until you remove them. Redis notifications are bounded to approximately 10,000 entries. During Redis downtime, the worker keeps writing PostgreSQL and the API catches up from PostgreSQL every three seconds. Discord events waiting in the worker's in-memory queue can be lost if it stops before committing them. The first release starts ingesting when the worker connects and has no Discord backfill, edit sync, or delete sync.
+PostgreSQL retains captured rows and replay events until you remove them. Redis retains approximately 10,000 recent event payloads for live delivery. During Redis downtime, the worker keeps writing PostgreSQL and the API catches up from PostgreSQL every three seconds. Discord events waiting in the worker's in-memory queue can be lost if it stops before committing them. The first release starts ingesting when the worker connects and has no Discord backfill, edit sync, or delete sync.
 
 
 ### Upload without a GitHub repository

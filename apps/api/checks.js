@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import { createApp } from './app.js';
 import { streamEvents } from './subscription.js';
+import { redisNotifications } from './notifications.js';
 
 test('history routes preserve pagination, string cursors, and browser origin handling', async t => {
   const page = { items: [], nextPageCursor: null, streamCursor: '9007199254740993' };
@@ -60,7 +61,7 @@ test('subscriptions replay from the snapshot cursor and reset a cursor ahead of 
   };
   await streamEvents({
     history,
-    notifications: { generation: 0, wait: () => stop.abort() },
+    notifications: { generation: 0, eventsAfter: () => [], wait: () => stop.abort() },
     sendFrame: async frame => frames.push(frame),
     signal: stop.signal,
   }, '9007199254740993');
@@ -123,4 +124,43 @@ test('the upgrade handler accepts the web origin and rejects other browser origi
 
   assert.match(await handshake('http://localhost:3000', '{"type":"reset"}'), /^HTTP\/1\.1 101/);
   assert.match(await handshake('https://invalid.example', '403 Forbidden'), /^HTTP\/1\.1 403/);
+});
+
+test('Redis supplies a contiguous live event without a PostgreSQL event read', async t => {
+  const payload = { schemaVersion: 1, type: 'channel.message.created', message: { content: 'fixture' } };
+  const blockingRead = Promise.withResolvers();
+  const redis = {
+    xrevrange: async () => [['1-0', []]],
+    xread: async (...args) => {
+      if (args.at(-1) !== '1-0') return blockingRead.promise;
+      return [['discord:events:v1', [
+        ['1-1', ['cursor', '4']],
+        ['2-0', ['cursor', '6', 'previousCursor', '5', 'payload', JSON.stringify(payload)]],
+        ['3-0', ['cursor', '9', 'previousCursor', '8', 'payload', JSON.stringify(payload)]],
+      ]]];
+    },
+    disconnect() { blockingRead.resolve(null); },
+  };
+  const notifications = redisNotifications(redis, { warn: () => assert.fail('unexpected Redis error') });
+  t.after(() => notifications.close());
+  notifications.start();
+  const stop = new AbortController();
+  await notifications.wait(0, stop.signal);
+  assert.deepEqual(notifications.eventsAfter('4'), []);
+  assert.deepEqual(notifications.eventsAfter('5').map(row => row.cursor), ['6']);
+
+  const frames = [];
+  await streamEvents({
+    history: {
+      currentCursor: async () => '9',
+      eventsAfter: async () => assert.fail('a continuous Redis event should skip the PostgreSQL event read'),
+    },
+    notifications,
+    sendFrame: async frame => {
+      frames.push(frame);
+      if (frame.type === 'event') stop.abort();
+    },
+    signal: stop.signal,
+  }, '5');
+  assert.deepEqual(frames, [{ type: 'ready' }, { type: 'event', cursor: '6', event: payload }]);
 });

@@ -24,10 +24,11 @@ export async function streamEvents({ history, notifications, sendFrame, signal }
   if (signal.aborted) return;
   await sendFrame({ type: 'ready' });
 
-  let cursor = after;
+  let cursor = BigInt(after).toString();
   while (!signal.aborted) {
     const generation = notifications.generation;
-    const rows = await history.eventsAfter(cursor);
+    const liveRows = notifications.eventsAfter(cursor);
+    const rows = liveRows.length ? liveRows : await history.eventsAfter(cursor);
     for (const row of rows) {
       if (signal.aborted) return;
       await sendFrame({ type: 'event', cursor: row.cursor, event: row.payload });

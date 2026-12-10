@@ -42,6 +42,7 @@ export function postgresEvents(pool) {
           }
         }
         await client.query('COMMIT');
+        return inserted.rowCount > 0;
       } catch (error) {
         await client.query('ROLLBACK').catch(() => {});
         throw error;
@@ -51,7 +52,12 @@ export function postgresEvents(pool) {
     },
     async pending() {
       const { rows } = await pool.query(
-        'SELECT cursor::text FROM discord_events WHERE published_at IS NULL ORDER BY cursor LIMIT 100',
+        `SELECT event.cursor::text, event.payload,
+                COALESCE((SELECT previous.cursor FROM discord_events previous
+                          WHERE previous.cursor < event.cursor ORDER BY previous.cursor DESC LIMIT 1), 0)::text
+                  AS "previousCursor"
+         FROM discord_events event WHERE event.published_at IS NULL
+         ORDER BY event.cursor LIMIT 100`,
       );
       return rows;
     },
@@ -62,5 +68,8 @@ export function postgresEvents(pool) {
 }
 
 export function redisNotifications(redis) {
-  return cursor => redis.xadd(stream, 'MAXLEN', '~', 10000, '*', 'cursor', cursor);
+  return ({ cursor, previousCursor, payload }) => redis.xadd(
+    stream, 'MAXLEN', '~', 10000, '*',
+    'cursor', cursor, 'previousCursor', previousCursor, 'payload', JSON.stringify(payload),
+  );
 }

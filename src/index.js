@@ -2,7 +2,7 @@ import { channelRecord, saveChannel, supportsDirectMessages } from './channels.j
 import { readConfig } from './config.js';
 import { observeThreads } from './observer.js';
 import { postgresEvents, redisNotifications } from './storage.js';
-import { createIngestionHandler, relayEvents } from './worker.js';
+import { createIngestionHandler, createRelayWakeup, relayEvents } from './worker.js';
 
 try {
   const config = readConfig(process.env);
@@ -41,10 +41,11 @@ try {
     redis = new Redis(redisUrl, { enableOfflineQueue: false, maxRetriesPerRequest: 0, commandTimeout: 5000 });
     redis.on('error', () => {});
     const store = postgresEvents(pool);
+    const wakeup = createRelayWakeup();
     const reportedChannels = new Set();
     const ingestStore = {
       async save(event) {
-        await store.save(event);
+        if (await store.save(event)) wakeup.wake();
         if (event.type === 'channel.message.created' && !reportedChannels.has(event.channel.id)) {
           reportedChannels.add(event.channel.id);
           console.error(`Stored a channel message in #${event.channel.name} (${event.channel.id}).`);
@@ -55,7 +56,7 @@ try {
       console.error('Ingestion buffer full. Restarting after a bounded flush.');
       void shutdown(1);
     });
-    relay = relayEvents(store, redisNotifications(redis), stop.signal);
+    relay = relayEvents(store, redisNotifications(redis), stop.signal, wakeup);
   }
 
   async function shutdown(exitCode = 0) {

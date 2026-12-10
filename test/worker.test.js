@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { postgresEvents } from '../src/storage.js';
-import { createIngestionHandler, relayEvents } from '../src/worker.js';
+import { postgresEvents, redisNotifications } from '../src/storage.js';
+import { createIngestionHandler, createRelayWakeup, relayEvents } from '../src/worker.js';
 
 const event = {
   type: 'message.created',
@@ -31,11 +31,11 @@ function database({ duplicate = false, failMessage = false } = {}) {
 
 test('a reply can create the thread and duplicate events skip projections', async () => {
   const first = database();
-  await postgresEvents(first).save(event);
+  assert.equal(await postgresEvents(first).save(event), true);
   assert.deepEqual(first.statements, ['BEGIN', 'SELECT', 'discord_events', 'threads', 'messages', 'COMMIT', 'release']);
 
   const duplicate = database({ duplicate: true });
-  await postgresEvents(duplicate).save(event);
+  assert.equal(await postgresEvents(duplicate).save(event), false);
   assert.deepEqual(duplicate.statements, ['BEGIN', 'SELECT', 'discord_events', 'COMMIT', 'release']);
 });
 
@@ -63,19 +63,20 @@ test('ingestion retries the head of the queue before saving the next event', asy
 test('outbox does not mark a cursor published until Redis accepts it', async () => {
   const stop = new AbortController();
   const actions = [];
+  const row = { cursor: '9007199254740993', previousCursor: '9007199254740990', payload: event };
   await relayEvents({
-    pending: async () => [{ cursor: '9007199254740993' }],
+    pending: async () => [row],
     async markPublished(cursor) {
       actions.push(['mark', cursor]);
       stop.abort();
     },
-  }, async cursor => {
-    actions.push(['publish', cursor]);
+  }, async packet => {
+    actions.push(['publish', packet]);
     if (actions.length === 1) throw new Error('temporary');
   }, stop.signal);
   assert.deepEqual(actions, [
-    ['publish', '9007199254740993'],
-    ['publish', '9007199254740993'],
+    ['publish', row],
+    ['publish', row],
     ['mark', '9007199254740993'],
   ]);
 });
@@ -90,5 +91,42 @@ test('stores a direct channel message without creating a thread', async () => {
   });
   assert.deepEqual(pool.statements, [
     'BEGIN', 'SELECT', 'discord_events', 'discord_channels', 'channel_messages', 'COMMIT', 'release',
+  ]);
+});
+
+test('commit wake-up triggers another outbox read even if the first read is still in flight', { timeout: 1000 }, async () => {
+  const stop = new AbortController();
+  const wakeup = createRelayWakeup();
+  const row = { cursor: '3', previousCursor: '0', payload: event };
+  const firstRead = Promise.withResolvers();
+  const allowReturn = Promise.withResolvers();
+  let reads = 0;
+  const delivered = [];
+  const relay = relayEvents({
+    async pending() {
+      if (++reads > 1) return [row];
+      firstRead.resolve();
+      await allowReturn.promise;
+      return [];
+    },
+    async markPublished() { stop.abort(); },
+  }, async packet => { delivered.push(packet); }, stop.signal, wakeup);
+
+  try {
+    await firstRead.promise;
+    wakeup.wake();
+    allowReturn.resolve();
+    await relay;
+    assert.deepEqual(delivered, [row]);
+  } finally {
+    stop.abort();
+  }
+});
+
+test('publishes the cursor, predecessor and payload to Redis', async () => {
+  const redis = { xadd: async (...args) => args };
+  assert.deepEqual(await redisNotifications(redis)({ cursor: '3', previousCursor: '0', payload: event }), [
+    'discord:events:v1', 'MAXLEN', '~', 10000, '*',
+    'cursor', '3', 'previousCursor', '0', 'payload', JSON.stringify(event),
   ]);
 });
