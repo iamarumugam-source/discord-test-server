@@ -1,12 +1,12 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import pg from 'pg';
+import pg, { type Client } from 'pg';
 
-export async function migrate(client) {
-  const directory = new URL('./migrations/', import.meta.url);
+export async function migrate(client: Pick<Client, 'query'>) {
+  const directory = new URL('../../migrations/', import.meta.url);
   const migrations = (await readdir(directory)).filter(name => name.endsWith('.sql')).sort();
 
-  const applied = [];
+  const applied: string[] = [];
   await client.query('BEGIN');
   try {
     await client.query('SELECT pg_advisory_xact_lock(48310002)');

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
-import { readConfig } from '../src/config.js';
-import { observeThreads } from '../src/observer.js';
+import { readDiscordConfig } from '../dist/config.js';
+import { registerDiscordHandlers } from '../dist/discord/handlers.js';
 
 const guildId = '100000000000000001';
 const parentId = '100000000000000002';
@@ -34,11 +34,7 @@ const message = {
 function setup(parentIds = [parentId]) {
   const client = new EventEmitter();
   const observed = [];
-  observeThreads(client, { parentIds: new Set(parentIds) }, {
-    events: { ThreadCreate: 'threadCreate', MessageCreate: 'messageCreate' },
-    privateThreadType: 12,
-    emit: event => observed.push(event),
-  });
+  registerDiscordHandlers(client, new Set(parentIds), event => observed.push(event));
   return { client, observed };
 }
 
@@ -76,10 +72,10 @@ test('preserves a forum opening message whose ID equals the thread ID', () => {
 });
 
 test('requires a token and explicit parent channel IDs', () => {
-  assert.throws(() => readConfig({}), /DISCORD_TOKEN/);
+  assert.throws(() => readDiscordConfig({}), /DISCORD_TOKEN/);
   const env = { DISCORD_TOKEN: 'token' };
-  assert.throws(() => readConfig(env), /DISCORD_PARENT_CHANNEL_IDS/);
-  assert.deepEqual(readConfig({ ...env, DISCORD_PARENT_CHANNEL_IDS: ` ${parentId}, ${parentId}` }).parentIds, new Set([parentId]));
+  assert.throws(() => readDiscordConfig(env), /DISCORD_PARENT_CHANNEL_IDS/);
+  assert.deepEqual(readDiscordConfig({ ...env, DISCORD_PARENT_CHANNEL_IDS: ` ${parentId}, ${parentId}` }).parentIds, new Set([parentId]));
 });
 
 test('carries text and forum parent channel names on their live events', () => {

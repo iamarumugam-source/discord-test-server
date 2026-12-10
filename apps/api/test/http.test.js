@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { createApp } from './app.js';
-import { streamEvents } from './subscription.js';
-import { redisNotifications } from './notifications.js';
+import { createApp } from '../dist/http/app.js';
+import { streamEvents } from '../dist/http/subscription.js';
+import { redisNotifications } from '../dist/redis/notifications.js';
 
 test('history routes preserve pagination, string cursors, and browser origin handling', async t => {
   const page = { items: [], nextPageCursor: null, streamCursor: '9007199254740993' };
@@ -12,7 +12,8 @@ test('history routes preserve pagination, string cursors, and browser origin han
     history: {
       ready: async () => {},
       channels: async () => [{ id: "100000000000000003", name: "questions", type: 15 }],
-      page: async (...args) => { calls.push(args); return page; },
+      threads: async (...args) => { calls.push(args); return page; },
+      threadMessages: async (...args) => { calls.push(args); return page; },
       channelMessages: async (...args) => { calls.push(args); return page; },
     },
     notifications: {},
@@ -36,9 +37,9 @@ test('history routes preserve pagination, string cursors, and browser origin han
   assert.deepEqual((await app.inject('/v1/channels/100000000000000003/messages?limit=5')).json(), page);
   assert.deepEqual((await app.inject('/v1/channels/messages')).json(), page);
   assert.deepEqual(calls, [
-    [2, '100000000000000001', undefined, null],
+    [2, '100000000000000001', null],
     [50, null, '100000000000000002'],
-    [30, null, undefined, '100000000000000003'],
+    [30, null, '100000000000000003'],
     [5, null, '100000000000000003'],
     [50, null],
   ]);

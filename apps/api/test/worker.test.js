@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { postgresEvents, redisNotifications } from '../src/storage.js';
-import { createIngestionHandler, createRelayWakeup, relayEvents } from '../src/worker.js';
+import { postgresEvents } from '../dist/postgres/events.js';
+import { publishEvents } from '../dist/redis/event-stream.js';
+import { createIngestionHandler, createRelayWakeup, relayEvents } from '../dist/outbox/relay.js';
 
 const event = {
   type: 'message.created',
@@ -125,7 +126,7 @@ test('commit wake-up triggers another outbox read even if the first read is stil
 
 test('publishes the cursor, predecessor and payload to Redis', async () => {
   const redis = { xadd: async (...args) => args };
-  assert.deepEqual(await redisNotifications(redis)({ cursor: '3', previousCursor: '0', payload: event }), [
+  assert.deepEqual(await publishEvents(redis)({ cursor: '3', previousCursor: '0', payload: event }), [
     'discord:events:v1', 'MAXLEN', '~', 10000, '*',
     'cursor', '3', 'previousCursor', '0', 'payload', JSON.stringify(event),
   ]);

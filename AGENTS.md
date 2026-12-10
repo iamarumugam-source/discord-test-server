@@ -4,7 +4,7 @@ Read [the architecture and implementation plan](docs/architecture.md) before cha
 
 ## Project conventions
 
-- The existing Node.js observer and ingestion worker live in `src/`. Run `npm test` from the repository root after changing the observer.
+- The TypeScript backend and Discord ingester live in `apps/api/src/`. Run `npm test` from the repository root after changing backend behavior.
 - Keep Discord IDs as strings across JavaScript, PostgreSQL, and JSON. Preserve the configured parent-channel filter and derive server IDs from Discord events.
 - Keep transport handlers thin. Put persistence and delivery rules in application handlers. Add adapters at boundaries where a framework or external service is involved.
 - Treat database migrations and the event envelope as shared contracts. Update the contract and its compatibility checks together.

@@ -1,21 +1,27 @@
-export function postgresHistory(pool) {
-  async function head(database) {
-    const { rows } = await database.query(
+import type { Pool, PoolClient } from 'pg';
+import type {
+  ChannelMessageDto, ChannelSummaryDto, DiscordId, EventCursor, PageDto, StoredEventDto,
+  ThreadDto, ThreadMessageDto,
+} from '../dto/feed.js';
+
+export function postgresHistory(pool: Pool) {
+  async function head(database: Pool | PoolClient) {
+    const { rows } = await database.query<{ cursor: EventCursor }>(
       'SELECT COALESCE(MAX(cursor), 0)::text AS cursor FROM discord_events',
     );
-    return rows[0].cursor;
+    return rows[0]?.cursor ?? '0';
   }
 
-  async function readPage(limit, query, params) {
+  async function readPage<T>(limit: number, query: string, params: (string | number | null)[]): Promise<PageDto<T>> {
     const client = await pool.connect();
     try {
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const { rows } = await client.query(query, params);
+      const { rows } = await client.query<{ id: DiscordId; snapshot: T }>(query, params);
       const streamCursor = await head(client);
       await client.query('COMMIT');
       return {
         items: rows.slice(0, limit).map(row => row.snapshot),
-        nextPageCursor: rows.length > limit ? rows[limit - 1].id : null,
+        nextPageCursor: rows.length > limit ? rows[limit - 1]?.id ?? null : null,
         streamCursor,
       };
     } catch (error) {
@@ -34,7 +40,7 @@ export function postgresHistory(pool) {
     },
 
     async channels() {
-      const { rows } = await pool.query(
+      const { rows } = await pool.query<ChannelSummaryDto>(
         `SELECT id, guild_id AS "guildId", name, type FROM discord_channels
          UNION ALL
          SELECT DISTINCT t.parent_channel_id, t.guild_id, NULL::text, NULL::smallint FROM threads t
@@ -44,16 +50,8 @@ export function postgresHistory(pool) {
       return rows;
     },
 
-    page(limit, before, threadId, channelId = null) {
-      if (threadId !== undefined) {
-        return readPage(limit,
-          `SELECT id, snapshot FROM messages WHERE thread_id = $1
-           AND ($2::text IS NULL OR (created_at, id) <
-               (SELECT created_at, id FROM messages WHERE id = $2 AND thread_id = $1))
-           ORDER BY created_at DESC, id DESC LIMIT $3`,
-          [threadId, before, limit + 1]);
-      }
-      return readPage(limit,
+    threads(limit: number, before: DiscordId | null, channelId: DiscordId | null) {
+      return readPage<ThreadDto>(limit,
         `SELECT id, snapshot FROM threads
          WHERE ($3::text IS NULL OR parent_channel_id = $3)
          AND ($1::text IS NULL OR (created_at, id) <
@@ -63,8 +61,17 @@ export function postgresHistory(pool) {
         [before, limit + 1, channelId]);
     },
 
-    channelMessages(limit, before, channelId = null) {
-      return readPage(limit,
+    threadMessages(limit: number, before: DiscordId | null, threadId: DiscordId) {
+      return readPage<ThreadMessageDto>(limit,
+        `SELECT id, snapshot FROM messages WHERE thread_id = $1
+         AND ($2::text IS NULL OR (created_at, id) <
+             (SELECT created_at, id FROM messages WHERE id = $2 AND thread_id = $1))
+         ORDER BY created_at DESC, id DESC LIMIT $3`,
+        [threadId, before, limit + 1]);
+    },
+
+    channelMessages(limit: number, before: DiscordId | null, channelId: DiscordId | null = null) {
+      return readPage<ChannelMessageDto>(limit,
         `SELECT id, snapshot FROM channel_messages WHERE ($1::text IS NULL OR channel_id = $1)
          AND ($2::text IS NULL OR (created_at, id) <
              (SELECT created_at, id FROM channel_messages WHERE id = $2
@@ -75,8 +82,8 @@ export function postgresHistory(pool) {
 
     currentCursor: () => head(pool),
 
-    async eventsAfter(cursor) {
-      const { rows } = await pool.query(
+    async eventsAfter(cursor: EventCursor) {
+      const { rows } = await pool.query<StoredEventDto>(
         'SELECT cursor::text, payload FROM discord_events WHERE cursor > $1 ORDER BY cursor LIMIT 100',
         [cursor],
       );
@@ -84,3 +91,5 @@ export function postgresHistory(pool) {
     },
   };
 }
+
+export type HistoryStore = ReturnType<typeof postgresHistory>;

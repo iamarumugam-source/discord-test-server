@@ -1,8 +1,25 @@
+import type { IncomingMessage, Server } from 'node:http';
+import type { Socket } from 'node:net';
+import type { FastifyInstance } from 'fastify';
 import WebSocket, { WebSocketServer } from 'ws';
+import type { EventCursor, FeedFrameDto } from '../dto/feed.js';
+import { errorCode } from '../errors.js';
+import type { HistoryStore } from '../postgres/history.js';
+import type { EventNotifications } from '../redis/notifications.js';
+
+export interface Subscriptions {
+  history: Pick<HistoryStore, 'currentCursor' | 'eventsAfter'>;
+  notifications: Pick<EventNotifications, 'generation' | 'eventsAfter' | 'wait'>;
+}
+
+interface StreamOptions extends Subscriptions {
+  sendFrame: (frame: FeedFrameDto) => Promise<void>;
+  signal: AbortSignal;
+}
 
 const maxCursor = 9223372036854775807n;
 
-function send(socket, frame) {
+function send(socket: WebSocket, frame: FeedFrameDto): Promise<void> {
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
       socket.terminate();
@@ -16,7 +33,7 @@ function send(socket, frame) {
   });
 }
 
-export async function streamEvents({ history, notifications, sendFrame, signal }, after) {
+export async function streamEvents({ history, notifications, sendFrame, signal }: StreamOptions, after: EventCursor) {
   if (BigInt(after) > BigInt(await history.currentCursor())) {
     if (!signal.aborted) await sendFrame({ type: 'reset' });
     return;
@@ -38,9 +55,9 @@ export async function streamEvents({ history, notifications, sendFrame, signal }
   }
 }
 
-export function attachWebSockets(app, { history, notifications, origins }) {
+export function attachWebSockets(app: FastifyInstance<Server>, { history, notifications, origins }: Subscriptions & { origins: ReadonlySet<string> }) {
   const server = new WebSocketServer({ noServer: true, maxPayload: 4096 });
-  const alive = new WeakSet();
+  const alive = new WeakSet<WebSocket>();
 
   const heartbeat = setInterval(() => {
     for (const socket of server.clients) {
@@ -51,10 +68,10 @@ export function attachWebSockets(app, { history, notifications, origins }) {
   }, 30000);
   heartbeat.unref();
 
-  function upgrade(request, socket, head) {
+  function upgrade(request: IncomingMessage, socket: Socket, head: Buffer) {
     let url;
     try {
-      url = new URL(request.url, 'http://localhost');
+      url = new URL(request.url ?? '/', 'http://localhost');
     } catch {
       socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
       return;
@@ -87,7 +104,7 @@ export function attachWebSockets(app, { history, notifications, origins }) {
         if (connection.readyState === WebSocket.OPEN) connection.close();
       }).catch(error => {
         if (stop.signal.aborted || connection.readyState !== WebSocket.OPEN) return;
-        app.log.warn({ code: error.code ?? error.name }, 'WebSocket feed interrupted');
+        app.log.warn({ code: errorCode(error) }, 'WebSocket feed interrupted');
         connection.close(1013);
       });
     });
@@ -98,6 +115,6 @@ export function attachWebSockets(app, { history, notifications, origins }) {
     clearInterval(heartbeat);
     app.server.off('upgrade', upgrade);
     for (const socket of server.clients) socket.terminate();
-    await new Promise(resolve => server.close(resolve));
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   });
 }

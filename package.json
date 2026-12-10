@@ -1,5 +1,5 @@
 {
-  "name": "discord-thread-observer",
+  "name": "discord-thread-feed",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -7,12 +7,7 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "start": "node --env-file-if-exists=.env src/index.js",
-    "test": "node --test"
-  },
-  "dependencies": {
-    "discord.js": "14.25.1",
-    "ioredis": "5.3.2",
-    "pg": "8.21.0"
+    "start": "npm --prefix apps/api run dev",
+    "test": "npm --prefix apps/api test"
   }
 }

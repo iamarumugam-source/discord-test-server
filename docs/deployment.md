@@ -1,59 +1,53 @@
 # Run the Discord Thread Feed
 
-The REST API and WebSocket expose the captured data publicly. Start with a Discord parent channel whose threads are intended for public display.
+The REST API and WebSocket expose captured data publicly. Use Discord parent channels whose messages are intended for public display.
 
 ## Local development
 
-1. Install the bot and configure the token and parent channel IDs as described in [the README](../README.md).
-2. Start PostgreSQL and Redis with `docker compose up -d`. Add these development URLs to the root `.env`.
+1. Install the bot and configure its token and parent channel IDs as described in [the README](../README.md).
+2. Run `docker compose up -d` from the repository root. Set the datastore URLs in the root `.env`.
 
    ```dotenv
    DATABASE_URL=postgresql://discord:discord@127.0.0.1:5432/discord
    REDIS_URL=redis://127.0.0.1:6379
    ```
 
-3. From `apps/api`, install dependencies, run the migration, and start the API. The npm scripts read the root `.env`. Fastify defaults to port 8000.
+3. Build, migrate, and start the combined API and Discord ingester from the project root.
 
    ```sh
-   npm ci
-   npm run migrate
-   npm start
+   npm --prefix apps/api ci
+   npm --prefix apps/api run build
+   npm --prefix apps/api run migrate
+   npm --prefix apps/api start
    ```
 
-4. In separate terminals, run `npm ci && npm start` at the repository root and `npm ci && npm run dev` in `apps/web`. Open http://localhost:3000.
-5. Create a thread and post a reply under a watched parent channel. Check that both appear in the dashboard, refresh to verify history, then disconnect and reconnect the browser while posting another reply to verify catch-up.
+   Fastify defaults to port 8000. Both Discord variables enable ingestion. Leaving both unset runs the history and WebSocket API on its own.
+
+4. In another terminal, run `npm ci && npm run dev` from `apps/web`. Open http://localhost:3000.
+5. Post a direct message and a thread reply in a watched text channel. Check that they appear in their corresponding dashboard views, then refresh to verify storage.
 
 ## Railway dashboard
 
-Create a private GitHub repository and push this folder to it. The checked-in ignore rules exclude the local `.env` and captured `.ndjson` events. In the Railway dashboard, create one project and add PostgreSQL and Redis. For each application service, select **GitHub Repo** and choose the same repository. Set its **Root Directory** in the service settings to the path in the table below. [Import a local project into GitHub](https://docs.github.com/en/migrations/importing-source-code/using-the-command-line-to-import-source-code/adding-locally-hosted-code-to-github)
-
-Keep all five services in the same Railway project and environment. Each application uses the Dockerfile in its service root. [Railway monorepo deployment](https://docs.railway.com/deployments/monorepo) · [Railway Dockerfiles](https://docs.railway.com/builds/dockerfiles)
+Use one Railway project and environment for the API, web, PostgreSQL, and Redis. Connect the same private GitHub repository to the two application services and set the service root directories. [Railway monorepo deployment](https://docs.railway.com/deployments/monorepo)
 
 | Service | Root directory | Domain and startup |
 | --- | --- | --- |
+| API and Discord ingester | `/apps/api` | Public domain. Set pre-deploy command to `npm run migrate` and health check to `/health`. |
+| Web | `/apps/web` | Public domain. Set health check to `/`. |
 | PostgreSQL | Railway PostgreSQL template | Private |
 | Redis | Railway Redis template | Private |
-| Worker | `/` | Private. Deploy after the initial API migration completes. |
-| API | `/apps/api` | Generate a public domain. Set the pre-deploy command to `npm run migrate` and health check to `/health`. |
-| Web | `/apps/web` | Generate a public domain. Set the health check to `/`. |
 
-Set private `DATABASE_URL` and `REDIS_URL` references on the API and worker, for example `${{Postgres.DATABASE_URL}}` and `${{Redis.REDIS_URL}}` when those are the actual datastore service names. The worker also needs `DISCORD_TOKEN` and `DISCORD_PARENT_CHANNEL_IDS`. Keep it running continuously to receive Discord events. [Railway PostgreSQL](https://docs.railway.com/databases/postgresql) · [Railway pre-deploy commands](https://docs.railway.com/deployments/pre-deploy-command)
+Set `DATABASE_URL` and `REDIS_URL` on the API service using the private references, for example `${{Postgres.DATABASE_URL}}` and `${{Redis.REDIS_URL}}` when those are the actual service names. Set `DISCORD_TOKEN` and `DISCORD_PARENT_CHANNEL_IDS` on that same service. Keep one API replica and keep it running continuously to receive Discord events. [Railway private networking](https://docs.railway.com/networking/private-networking) · [Railway pre-deploy commands](https://docs.railway.com/deployments/pre-deploy-command)
 
-On the API set `WEB_ORIGINS` to the dashboard origin, such as `https://web.example.com`. On the web service set `API_PUBLIC_URL` to the public HTTPS origin of the API. Next.js reads it at runtime, and the browser derives the WSS address. Check `/health` on the API before starting the worker. Open the deployed dashboard. In Discord, create a post and reply in a watched forum channel, then post a normal message and create a thread with a reply under a watched text channel. Confirm the regular message appears under **Channel messages**. Check both names in the channel list and switch between them while posting another reply. Refresh and verify stored history.
+Set `WEB_ORIGINS` on the API to the dashboard's HTTPS origin. Set `API_PUBLIC_URL` on the web service to the API's public HTTPS origin. Check the API's `/health` endpoint and check its logs for `Connected to Discord` and each configured channel.
+
+### Cut over from the standalone worker
+
+1. Disable automatic deployments on the existing worker service before updating the source branch.
+2. Copy `DISCORD_TOKEN` and `DISCORD_PARENT_CHANNEL_IDS` to the API service and deploy this version. Keep the existing datastore references, domains, and migration command.
+3. Wait for the new API to connect to Discord. Once both watched channels are listed in its logs, stop the old worker. The event key deduplicates captures during the brief overlap.
+4. Verify the hosted dashboard shows a fresh direct message, a new forum post, and a reply. Refresh to verify persistence. The database schema and WebSocket contract are compatible with the previous deployment.
 
 ## Delivery and retention
 
-PostgreSQL retains captured rows and replay events until you remove them. Redis retains approximately 10,000 recent event payloads for live delivery. During Redis downtime, the worker keeps writing PostgreSQL and the API catches up from PostgreSQL every three seconds. Discord events waiting in the worker's in-memory queue can be lost if it stops before committing them. The first release starts ingesting when the worker connects and has no Discord backfill, edit sync, or delete sync.
-
-
-### Upload without a GitHub repository
-
-Create or select a Railway project, add PostgreSQL and Redis, and create empty `api`, `worker`, and `web` services. Sign in with the Railway CLI and link the project. Configure the variables, public domains, and API pre-deploy command above. From the repository root, upload each application using its Docker build context as the archive root. For CLI uploads with `--path-as-root`, leave the Railway service root directory at `/`.
-
-```sh
-railway up apps/api --path-as-root --service api
-railway up . --path-as-root --service worker
-railway up apps/web --path-as-root --service web
-```
-
-Wait for the API migration and health check before uploading the worker. Keep `.env` out of the upload and configure secrets in Railway Variables. [Railway CLI upload](https://docs.railway.com/cli/up)
+PostgreSQL retains captured rows and replay events until you remove them. Redis retains approximately 10,000 recent event payloads. If Redis is unavailable, Fastify catches up from PostgreSQL. Events waiting in the ingestion queue can be lost if the process stops before committing them. Capture starts when the bot connects.
